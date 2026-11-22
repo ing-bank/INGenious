@@ -59,6 +59,7 @@ public class FXToolBar extends JFXPanel {
                 createButton("Open Project", "OpenProject"),
                 new Separator(),
                 createButton("Save Project", "SaveProject"),
+                createButton("Save Project As", "SaveProjectAs"),
                 new Separator(),
                 createAutoSaveSection(),
                 new Separator(),

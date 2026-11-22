@@ -153,6 +153,12 @@ public class AppMenuBar extends JMenuBar {
                 'S'
             )
         );
+        file.add(
+            withMnemonics(
+                withIcon(Utils.createMenuItem("Save Project As", sActionListener)),
+                'A'
+            )
+        );
         file.addSeparator();
 
         file.add(sActionListener.getMainFrame().getRecentItems());

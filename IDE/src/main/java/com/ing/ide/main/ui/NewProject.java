@@ -20,6 +20,8 @@ public class NewProject extends javax.swing.JDialog {
 
     private Boolean created = false;
 
+    private boolean saveAsMode = false;
+
     public NewProject(AppMainFrame sMainFrame) throws IOException {
         this.sMainFrame = sMainFrame;
         initComponents();
@@ -57,13 +59,38 @@ public class NewProject extends javax.swing.JDialog {
     }
 
     public void createNew() {
+        saveAsMode = false;
         created = false;
+        setTitle("Create New Project");
+        createProject.setText("Create Project");
+        projName.setText("NewProject");
+        projLocation.setText(fileChooser.getCurrentDirectory().getAbsolutePath());
         setSize(480, 270);
         error.setText("  ");
         setLocationRelativeTo(null);
         testDataType.setModel(
             new DefaultComboBoxModel(TestDataFactory.getDATA_PROVIDER_NAMES().toArray())
         );
+        setVisible(true);
+    }
+
+    public void saveAs() {
+        if (sMainFrame.getProject() == null) {
+            return;
+        }
+        saveAsMode = true;
+        created = false;
+        setTitle("Save Project As");
+        createProject.setText("Save Project As");
+        File currentDir = new File(sMainFrame.getProject().getLocation());
+        if (currentDir.getParentFile() != null) {
+            projLocation.setText(currentDir.getParentFile().getAbsolutePath());
+        }
+        projName.setText(sMainFrame.getProject().getName() + "_Copy");
+        projName.selectAll();
+        setSize(480, 270);
+        error.setText("  ");
+        setLocationRelativeTo(null);
         setVisible(true);
     }
 
@@ -221,6 +248,13 @@ public class NewProject extends javax.swing.JDialog {
     private void createProject() {
         if (Validator.isValidName(projName.getText().trim())) {
             String location = System.getProperty("user.dir") + File.separator + "Projects";
+            if (
+                saveAsMode &&
+                projLocation.getText() != null &&
+                !projLocation.getText().trim().isEmpty()
+            ) {
+                location = projLocation.getText().trim();
+            }
             /* if (projLocation.getText().trim().isEmpty()) {
                 location = System.getProperty("user.dir") + File.separator + "Projects";
             } else {
@@ -248,11 +282,15 @@ public class NewProject extends javax.swing.JDialog {
                 !sMainFrame.getProject().getLocation().equals(file.getAbsolutePath())
             )
         ) {
-            sMainFrame.createProject(
-                projName.getText().trim(),
-                location,
-                testDataType.getSelectedItem().toString()
-            );
+            if (saveAsMode) {
+                sMainFrame.saveProjectAs(projName.getText().trim(), location);
+            } else {
+                sMainFrame.createProject(
+                    projName.getText().trim(),
+                    location,
+                    testDataType.getSelectedItem().toString()
+                );
+            }
             created = true;
             dispose();
         } else {

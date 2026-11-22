@@ -1086,6 +1086,23 @@ public class AppMainFrame extends JFrame {
         );
     }
 
+    public void saveProjectAs(final String newName, final String parentLocation) {
+        if (sProject == null) {
+            return;
+        }
+        beforeProjectChange();
+        File srcDir = new File(sProject.getLocation());
+        File destDir = new File(parentLocation, newName);
+        try {
+            org.apache.commons.io.FileUtils.copyDirectory(srcDir, destDir);
+            loadProject(destDir.getAbsolutePath());
+            Notification.show("Project saved as [" + newName + "]");
+        } catch (IOException ex) {
+            Logger.getLogger(AppMainFrame.class.getName()).log(Level.SEVERE, null, ex);
+            Notification.show("Failed to save project as [" + newName + "]: " + ex.getMessage());
+        }
+    }
+
     public void saveLoadedProject() {
         if (sProject != null && !sProject.getName().isEmpty()) {
             sProject.save();
