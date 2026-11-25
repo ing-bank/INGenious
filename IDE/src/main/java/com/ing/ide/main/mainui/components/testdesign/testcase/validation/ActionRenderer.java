@@ -158,30 +158,33 @@ public class ActionRenderer extends AbstractRenderer {
 
         // Check if it's a known object type (Browser, Mobile, Database, etc.)
         if (ObjectTypeUtil.isKnownType(objectName)) {
-            return MethodInfoManager.getMethodListFor(objectName).contains(action);
+            return MethodInfoManager.isActionAvailableFor(action, objectName);
         }
 
         if (isWebObject(step)) {
             // Web OR pages are also valid targets for mobile (APP) actions during WebView execution
-            return MethodInfoManager
-                .getMethodListFor(ObjectType.PLAYWRIGHT, ObjectType.WEB, ObjectType.APP)
-                .contains(action);
+            return MethodInfoManager.isActionAvailableFor(
+                action,
+                ObjectType.PLAYWRIGHT,
+                ObjectType.WEB,
+                ObjectType.APP
+            );
         }
 
         if (isMobileObject(step)) {
-            return MethodInfoManager.getMethodListFor(ObjectType.APP).contains(action);
+            return MethodInfoManager.isActionAvailableFor(action, ObjectType.APP);
         }
 
         if (isStructuredDataObject(step)) {
-            return MethodInfoManager.getMethodListFor(ObjectType.STRUCTUREDDATA).contains(action);
+            return MethodInfoManager.isActionAvailableFor(action, ObjectType.STRUCTUREDDATA);
         }
 
         if (isSapObject(step)) {
-            return MethodInfoManager.getMethodListFor(ObjectType.SAP).contains(action);
+            return MethodInfoManager.isActionAvailableFor(action, ObjectType.SAP);
         }
 
         // Fallback to generic actions available for any object
-        return MethodInfoManager.getMethodListFor(ObjectType.ANY).contains(action);
+        return MethodInfoManager.isActionAvailableFor(action, ObjectType.ANY);
     }
 
     @Override
