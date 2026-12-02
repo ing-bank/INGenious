@@ -390,6 +390,10 @@ public abstract class AbstractDataModel<T extends List<String>> extends UndoRedo
             loadRecords();
             read = true;
         }
+        // Reloading replaces the row objects, so any cached view index still points at stale rows
+        if (read && v != null) {
+            v.clear();
+        }
         super.clearUndoRedo();
         return read;
     }
