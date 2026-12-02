@@ -113,4 +113,23 @@ public class CsvGlobalDataTest {
         String content = new String(Files.readAllBytes(csvFile.toPath()));
         assertThat(content).contains("GlobalDataID");
     }
+
+    @Test
+    public void testViewSeesValueWrittenAfterReload() throws IOException {
+        File csvFile = tempDir.resolve("reload.csv").toFile();
+        try (FileWriter fw = new FileWriter(csvFile)) {
+            fw.write("GlobalDataID,bookingId\n");
+            fw.write("#booking,399\n");
+        }
+
+        CsvGlobalData gd = new CsvGlobalData(csvFile.getAbsolutePath());
+        assertThat(gd.view().withScenarioOrGID("#booking").getField("bookingId")).isEqualTo("399");
+
+        // same sequence as DataAccess.putGlobalData: reload, update, save
+        gd.load();
+        gd.setValueAt("405", gd.getRecordIndexByKey("#booking"), gd.findColumn("bookingId"));
+        gd.saveChanges();
+
+        assertThat(gd.view().withScenarioOrGID("#booking").getField("bookingId")).isEqualTo("405");
+    }
 }
