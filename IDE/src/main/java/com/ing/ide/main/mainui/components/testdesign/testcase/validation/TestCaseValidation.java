@@ -1,13 +1,18 @@
 package com.ing.ide.main.mainui.components.testdesign.testcase.validation;
 
 import com.ing.datalib.component.Project;
+import com.ing.datalib.component.ReusableRef;
 import com.ing.datalib.component.Scenario;
 import com.ing.datalib.component.TestCase;
 import com.ing.datalib.component.TestStep;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
 
 /**
@@ -51,11 +56,22 @@ public final class TestCaseValidation {
 
     /**
      * Cached validation state per test case. Populated by the background pass
-     * ({@link #validateAllAsync}) and refreshed live whenever a loaded test
+     * ({@link #validateAllAsync}) and refreshed lazily whenever a loaded test
      * case is re-evaluated. Used to colour test cases that have not been opened
-     * (and therefore have no in-memory steps to validate on demand).
+     * (and therefore have no in-memory steps to validate on demand), and to keep
+     * tree repaints cheap for loaded ones: an entry is reused while the test
+     * case's step content and the error state of the reusables it invokes are
+     * unchanged.
      */
-    private static final Map<TestCase, Boolean> CACHE = new ConcurrentHashMap<>();
+    private static final Map<TestCase, Entry> CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * How long a cached result of a loaded test case is trusted. Edits to the test case itself and
+     * to the reusables it calls are detected immediately; this bounds how long changes that are
+     * not part of the cache key (Object Repository, Test Data, content of a called reusable) can
+     * go unnoticed by the tree colouring.
+     */
+    private static final long MAX_AGE_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     /**
      * Guards against infinite recursion when reusable references form a cycle.
@@ -65,6 +81,46 @@ public final class TestCaseValidation {
         HashSet::new
     );
 
+    /**
+     * Immutable validation result of a test case together with what it was
+     * computed from, so it can be reused without re-validating every step.
+     */
+    private static final class Entry {
+        private final long computedAt = System.nanoTime();
+        private final long fingerprint;
+        private final boolean error;
+        private final List<TestCase> reusableTargets;
+        private final List<TestCase> dependencies;
+        private final List<Boolean> dependencyErrors;
+
+        private Entry(
+            long fingerprint,
+            boolean error,
+            List<TestCase> reusableTargets,
+            List<TestCase> dependencies,
+            List<Boolean> dependencyErrors
+        ) {
+            this.fingerprint = fingerprint;
+            this.error = error;
+            this.reusableTargets = reusableTargets;
+            this.dependencies = dependencies;
+            this.dependencyErrors = dependencyErrors;
+        }
+
+        private boolean isFresh() {
+            return System.nanoTime() - computedAt < MAX_AGE_NANOS;
+        }
+
+        private boolean dependenciesUnchanged() {
+            for (int i = 0; i < dependencies.size(); i++) {
+                if (evaluate(dependencies.get(i), true) != dependencyErrors.get(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     private TestCaseValidation() {}
 
     /**
@@ -73,17 +129,7 @@ public final class TestCaseValidation {
      *         it invokes a reusable that itself has a validation error
      */
     public static boolean hasError(TestCase testCase) {
-        if (testCase == null) {
-            return false;
-        }
-        // When the test case is already loaded (opened/edited) re-evaluate it
-        // live so the trees stay accurate without an explicit cache refresh.
-        if (!testCase.getTestSteps().isEmpty()) {
-            return computeAndCache(testCase, false);
-        }
-        // Not yet loaded: fall back to the value computed by the background pass.
-        Boolean cached = CACHE.get(testCase);
-        return cached != null && cached;
+        return testCase != null && evaluate(testCase, false);
     }
 
     /**
@@ -112,20 +158,7 @@ public final class TestCaseValidation {
      */
     public static boolean reusableHasError(TestStep step) {
         TestCase reusable = resolveReusable(step);
-        if (reusable == null) {
-            return false;
-        }
-        // Mirror hasError(TestCase): when the reusable's steps are already loaded
-        // (e.g. it was just created/edited this session), re-evaluate live instead
-        // of trusting a cached value that may predate the current content.
-        if (!reusable.getTestSteps().isEmpty()) {
-            return computeAndCache(reusable, false);
-        }
-        Boolean cached = CACHE.get(reusable);
-        if (cached != null) {
-            return cached;
-        }
-        return computeAndCache(reusable, true);
+        return reusable != null && evaluate(reusable, true);
     }
 
     /**
@@ -146,12 +179,12 @@ public final class TestCaseValidation {
                         // Reusables first so test-plan references hit the cache.
                         for (Scenario scenario : project.getReusableScenarios()) {
                             for (TestCase testCase : scenario.getTestCases()) {
-                                computeAndCache(testCase, true);
+                                evaluate(testCase, true);
                             }
                         }
                         for (Scenario scenario : project.getScenarios()) {
                             for (TestCase testCase : scenario.getTestCases()) {
-                                computeAndCache(testCase, true);
+                                evaluate(testCase, true);
                             }
                         }
                     }
@@ -178,7 +211,8 @@ public final class TestCaseValidation {
     }
 
     /**
-     * Computes and caches the validation state of a test case.
+     * Returns the validation state of a test case, reusing the cached result
+     * when neither the test case's steps nor the reusables it invokes changed.
      *
      * @param testCase the test case to evaluate
      * @param force    when {@code true}, the test case's steps are loaded from
@@ -186,7 +220,7 @@ public final class TestCaseValidation {
      *                 user has not opened)
      * @return {@code true} if the test case has a validation error
      */
-    private static boolean computeAndCache(TestCase testCase, boolean force) {
+    private static boolean evaluate(TestCase testCase, boolean force) {
         Set<TestCase> visiting = VISITING.get();
         if (!visiting.add(testCase)) {
             // Already being evaluated higher up the stack -> reusable cycle.
@@ -202,18 +236,118 @@ public final class TestCaseValidation {
                     }
                 }
             }
-            boolean error = false;
-            for (TestStep step : testCase.getTestSteps()) {
-                if (stepHasError(step)) {
-                    error = true;
-                    break;
-                }
+            Entry cached = CACHE.get(testCase);
+            if (testCase.getTestSteps().isEmpty()) {
+                // Not loaded: only the value from the background pass is available.
+                return cached != null && cached.error;
             }
-            CACHE.put(testCase, error);
-            return error;
+            long fingerprint = fingerprint(testCase);
+            if (
+                cached != null &&
+                cached.isFresh() &&
+                cached.fingerprint == fingerprint &&
+                cached.reusableTargets.equals(reusableTargets(testCase)) &&
+                cached.dependenciesUnchanged()
+            ) {
+                return cached.error;
+            }
+            return compute(testCase, fingerprint);
         } finally {
             visiting.remove(testCase);
         }
+    }
+
+    private static boolean compute(TestCase testCase, long fingerprint) {
+        boolean error = false;
+        Set<TestCase> dependencies = new LinkedHashSet<>();
+        for (TestStep step : testCase.getTestSteps()) {
+            TestCase reusable = resolveReusable(step);
+            if (reusable != null) {
+                dependencies.add(reusable);
+            }
+            if (stepHasError(step)) {
+                error = true;
+                break;
+            }
+        }
+        List<Boolean> dependencyErrors = new ArrayList<>(dependencies.size());
+        for (TestCase dependency : dependencies) {
+            dependencyErrors.add(evaluate(dependency, true));
+        }
+        CACHE.put(
+            testCase,
+            new Entry(
+                fingerprint,
+                error,
+                reusableTargets(testCase),
+                new ArrayList<>(dependencies),
+                dependencyErrors
+            )
+        );
+        return error;
+    }
+
+    /**
+     * Resolves, for every reusable (Execute) step of the test case, which project and shared test
+     * cases it currently points to ({@code null} when missing). Creating, deleting or renaming a
+     * user intent changes this list even though the calling steps themselves are untouched, so it
+     * is compared on every cache hit.
+     */
+    private static List<TestCase> reusableTargets(TestCase testCase) {
+        List<TestCase> targets = new ArrayList<>();
+        for (TestStep step : testCase.getTestSteps()) {
+            if (!step.isReusableStep()) {
+                continue;
+            }
+            ReusableRef ref;
+            try {
+                ref = step.getEffectiveReusableRef();
+            } catch (IllegalArgumentException ex) {
+                ref = null;
+            }
+            if (ref == null) {
+                targets.add(null);
+                targets.add(null);
+                continue;
+            }
+            Project project = step.getProject();
+            boolean unscoped = ref.getScope() == ReusableRef.Scope.UNSCOPED;
+            targets.add(
+                unscoped || ref.getScope() == ReusableRef.Scope.PROJECT
+                    ? findTestCase(project.getReusableScenarioByName(ref.getScenarioName()), ref)
+                    : null
+            );
+            targets.add(
+                unscoped || ref.getScope() == ReusableRef.Scope.SHARED
+                    ? findTestCase(
+                        project.getSharedReusableScenarioByName(ref.getScenarioName()),
+                        ref
+                    )
+                    : null
+            );
+        }
+        return targets;
+    }
+
+    private static TestCase findTestCase(Scenario scenario, ReusableRef ref) {
+        return scenario == null ? null : scenario.getTestCaseByName(ref.getTestCaseName());
+    }
+
+    /**
+     * Cheap content hash of a test case's steps (String hash codes are cached),
+     * used to detect edits without re-running validation.
+     */
+    private static long fingerprint(TestCase testCase) {
+        long hash = 1125899906845793L;
+        List<TestStep> steps = testCase.getTestSteps();
+        hash = 31 * hash + steps.size();
+        for (TestStep step : steps) {
+            for (String value : step.getStepDetails()) {
+                hash = 31 * hash + (value == null ? 0 : value.hashCode());
+            }
+            hash = 31 * hash + (step.isNewlyRecorded() ? 1 : 0);
+        }
+        return hash;
     }
 
     private static boolean stepHasError(TestStep step) {
