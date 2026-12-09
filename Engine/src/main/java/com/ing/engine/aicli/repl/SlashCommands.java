@@ -24,6 +24,7 @@ final class SlashCommands {
     static final List<String> COMMANDS = List.of(
         "/help",
         "/tools",
+        "/expand-tool-activity",
         "/workflows",
         "/history",
         "/plan",
@@ -65,6 +66,9 @@ final class SlashCommands {
                 return true;
             case "/tools":
                 tools(rest);
+                return true;
+            case "/expand-tool-activity":
+                expandToolActivity(rest);
                 return true;
             case "/workflows":
                 workflows();
@@ -123,6 +127,10 @@ final class SlashCommands {
             t.dim("/tools run <tool> [json]") +
             " invokes one"
         );
+        lines.add(
+            t.bold("/expand-tool-activity [section|details]") +
+            " expand/collapse the latest Tool Activity"
+        );
         lines.add(t.bold("/workflows") + "          deterministic workflows (no AI needed)");
         lines.add(t.bold("/plan [run]") + "         show / execute the pending plan");
         lines.add(t.bold("/approve") + "            execute the pending plan");
@@ -153,6 +161,25 @@ final class SlashCommands {
         System.out.println(
             t.dim("Anything else is treated as a request, e.g. \"create a login test\".")
         );
+    }
+
+    private void expandToolActivity(String rest) {
+        if (repl.lastToolActivity == null || !repl.lastToolActivity.hasCalls()) {
+            System.out.println(t.dim("No tool activity yet."));
+        } else if (rest.isBlank()) {
+            repl.lastToolActivity.inspect();
+        } else if (rest.equalsIgnoreCase("details")) {
+            repl.lastToolActivity.inspectDetails();
+        } else if (!repl.lastToolActivity.inspectSection(rest)) {
+            System.out.println(
+                t.dim(
+                    "No section \"" +
+                    rest +
+                    "\". Sections: " +
+                    String.join(", ", repl.lastToolActivity.sectionLabels())
+                )
+            );
+        }
     }
 
     private void tools(String rest) {

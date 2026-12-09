@@ -73,7 +73,15 @@ public final class AgentLoop {
 
         void onAssistantText(String text);
 
+        /** Reports the final answer separately from intermediate assistant text. */
+        default void onFinalText(String text) {
+            onAssistantText(text);
+        }
+
         void onToolResult(String tool, boolean error, String summary);
+
+        /** Reports each invocation before execution, including unknown or declined tools. */
+        default void onToolStart(String id, String tool, String args) {}
 
         void thinking(boolean on);
 
@@ -221,7 +229,7 @@ public final class AgentLoop {
             if (!reply.hasToolCalls()) {
                 finalText = reply.content;
                 if (finalText != null && !finalText.isBlank()) {
-                    ui.onAssistantText(finalText);
+                    ui.onFinalText(finalText);
                 }
                 messages.add(AgentMessage.assistant(finalText));
                 hitLimit = false;
@@ -235,6 +243,7 @@ public final class AgentLoop {
             }
 
             for (AgentToolCall call : reply.toolCalls) {
+                ui.onToolStart(call.id, call.name, call.argumentsJson);
                 Tool tool = registry.get(call.name);
                 if (tool == null) {
                     String err = errorJson("Unknown tool: " + call.name);
@@ -249,7 +258,7 @@ public final class AgentLoop {
                     if (consecutiveFailures >= maxFailedAttempts) {
                         failureLimitReached = true;
                         finalText = retryLimitMessage(maxFailedAttempts);
-                        ui.onAssistantText(finalText);
+                        ui.onFinalText(finalText);
                         messages.add(AgentMessage.assistant(finalText));
                         hitLimit = false;
                         break iterations;
@@ -305,7 +314,7 @@ public final class AgentLoop {
                 if (consecutiveFailures >= maxFailedAttempts) {
                     failureLimitReached = true;
                     finalText = retryLimitMessage(maxFailedAttempts);
-                    ui.onAssistantText(finalText);
+                    ui.onFinalText(finalText);
                     messages.add(AgentMessage.assistant(finalText));
                     hitLimit = false;
                     break iterations;

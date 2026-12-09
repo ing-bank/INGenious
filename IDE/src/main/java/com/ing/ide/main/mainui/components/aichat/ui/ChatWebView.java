@@ -1,5 +1,6 @@
 package com.ing.ide.main.mainui.components.aichat.ui;
 
+import com.ing.engine.aicli.ai.ToolActivitySection;
 import com.ing.ide.main.mainui.components.aichat.model.ChatMessage;
 import com.ing.ide.main.mainui.components.aichat.util.MarkdownRenderer;
 import java.util.Locale;
@@ -230,7 +231,24 @@ public class ChatWebView {
         runScript("appendError(" + jsString(MarkdownRenderer.escape(text)) + ");");
     }
 
-    /** Appends a collapsible "used tool" row in the running state. */
+    /** Starts a turn's lazily-created, collapsed Tool Activity section. */
+    public void beginToolActivity() {
+        runScript("beginToolActivity();");
+    }
+
+    /** Finalizes activity, marking any unfinished calls as interrupted. */
+    public void endToolActivity() {
+        runScript("endToolActivity();");
+    }
+
+    /**
+     * Appends a tool row inside its collapsible workflow section (Browser Discovery,
+     * Actions, Test Design, ...) of the current Tool Activity.
+     *
+     * @param id provider invocation id
+     * @param toolName tool name, optionally MCP-qualified
+     * @param argsSummary arguments shown on demand
+     */
     public void appendToolCall(String id, String toolName, String argsSummary) {
         runScript(
             "appendToolCall(" +
@@ -239,6 +257,8 @@ public class ChatWebView {
             jsString(toolName) +
             "," +
             jsString(argsSummary) +
+            "," +
+            jsString(ToolActivitySection.of(toolName).label()) +
             ");"
         );
     }
@@ -382,7 +402,10 @@ public class ChatWebView {
     }
 
     private String baseHtml() {
-        String fontFace = ingMeFontFace();
+        return baseHtml(fontPx, ingMeFontFace());
+    }
+
+    static String baseHtml(double fontPx, String fontFace) {
         return (
             "<!DOCTYPE html><html><head><meta charset='utf-8'>" +
             "<style>" +
@@ -447,8 +470,9 @@ public class ChatWebView {
             ".toolcall .tname{font-family:" +
             MONO_STACK +
             ";color:#0a7d6b;}" +
-            ".toolcall .targs{opacity:0.7;margin-left:6px;}" +
-            ".toolcall .ticon{margin-right:6px;}" +
+            ".toolcall .tbranch{white-space:pre;font-family:" +
+            MONO_STACK +
+            ";opacity:0.7;}" +
             ".toolcall.done{border-color:#2d5a2d;} .toolcall.done .ticon{color:#2e7d32;}" +
             ".toolcall.err{border-color:#c0392b;} .toolcall.err .ticon{color:#c0392b;}" +
             ".tdetail{display:none;margin:2px 0 6px 0;padding:8px;font-size:0.81rem;" +
@@ -457,6 +481,10 @@ public class ChatWebView {
             ";white-space:pre-wrap;word-break:break-word;" +
             "background:#f0f1f3;border-radius:6px;color:#2a6b2a;}" +
             ".tdetail.open{display:block;}" +
+            ".tool-activity>summary{cursor:pointer;color:#6b3fd4;font-size:0.89rem;}" +
+            ".tool-group{margin:4px 0 4px 14px;}" +
+            ".tool-group>summary{cursor:pointer;color:#6b3fd4;font-size:0.89rem;}" +
+            ".tool-group>.toolcall,.tool-group>.tdetail{margin-left:18px;}" +
             ".activity{margin:8px 0;padding:10px 12px;border-radius:8px;" +
             "background:#faf7ff;border:1px solid #e0d3f7;}" +
             ".act-head{font-size:0.81rem;text-transform:uppercase;letter-spacing:.5px;" +
@@ -480,7 +508,9 @@ public class ChatWebView {
             ".approval .skip{background:#5a5a5a;color:#fff;}" +
             "</style></head><body><div id='chat'></div>" +
             "<script>" +
-            "var chat=document.getElementById('chat');var cur=null;" +
+            "var chat=document.getElementById('chat');var cur=null;var toolActivity=null;" +
+            "var toolRows=Object.create(null);var toolGroups=Object.create(null);var toolSequence=0;" +
+            "var toolTurnActive=false;" +
             "function setRootFontSize(px){document.documentElement.style.fontSize=px;scroll();}" +
             "function scroll(){window.scrollTo(0,document.body.scrollHeight);}" +
             "function hideThinking(){var t=document.getElementById('thinking');" +
@@ -505,20 +535,67 @@ public class ChatWebView {
             "function updateAssistant(html){if(cur){cur.querySelector('.body').innerHTML=html;" +
             "scroll();}}" +
             "function endAssistant(){cur=null;}" +
-            "function clearAll(){chat.innerHTML='';cur=null;}" +
+            "function clearAll(){chat.innerHTML='';cur=null;toolActivity=null;toolTurnActive=false;" +
+            "toolGroups=Object.create(null);}" +
+            "function beginToolActivity(){endToolActivity();toolActivity=null;toolRows=Object.create(null);" +
+            "toolGroups=Object.create(null);" +
+            "toolTurnActive=true;}" +
+            "function ensureToolActivity(){if(toolActivity){return toolActivity;}" +
+            "toolActivity=document.createElement('details');toolActivity.className='activity tool-activity';" +
+            "toolActivity.appendChild(document.createElement('summary'));" +
+            "chat.appendChild(toolActivity);return toolActivity;}" +
+            "function ensureToolGroup(label){var g=toolGroups[label];if(g){return g;}" +
+            "g=document.createElement('details');g.className='tool-group';" +
+            "var s=document.createElement('summary');" +
+            "s.innerHTML=\"<span class='glabel'></span>\";" +
+            "s.querySelector('.glabel').dataset.label=label;g.appendChild(s);" +
+            "ensureToolActivity().appendChild(g);toolGroups[label]=g;return g;}" +
+            "function toolStatus(count,running,failed){return '('+count+(count===1?' tool':' tools')+') '+" +
+            "(running?'\\u25CC '+running+' running'+(failed?', \\u2717 '+failed+' failed':''):" +
+            "(failed?'\\u2717 '+failed+' failed':'\\u2713'));}" +
+            "function branch(last){return last?'\\u2514\\u2500\\u2500 ':'\\u251c\\u2500\\u2500 ';}" +
+            "function updateToolActivity(){if(!toolActivity){return;}" +
+            "var groups=toolActivity.querySelectorAll('.tool-group');var total=0;var running=0;var failed=0;" +
+            "for(var g=0;g<groups.length;g++){var rows=groups[g].querySelectorAll('.toolcall');" +
+            "var gr=0;var gf=0;for(var i=0;i<rows.length;i++){" +
+            "rows[i].querySelector('.tbranch').textContent=branch(i===rows.length-1);" +
+            "if(rows[i].classList.contains('err')){gf++;}" +
+            "else if(!rows[i].classList.contains('done')){gr++;}}" +
+            "var l=groups[g].querySelector('summary .glabel');" +
+            "l.textContent=l.dataset.label+' '+toolStatus(rows.length,gr,gf);" +
+            "total+=rows.length;running+=gr;failed+=gf;}" +
+            "toolActivity.querySelector('summary').textContent='Tool Activity '+" +
+            "toolStatus(total,running,failed);}" +
+            "function endToolActivity(){toolTurnActive=false;if(!toolActivity){return;}" +
+            "var rows=toolActivity.querySelectorAll('.toolcall');" +
+            "for(var i=0;i<rows.length;i++){if(!rows[i].classList.contains('done')&&" +
+            "!rows[i].classList.contains('err')){rows[i].classList.add('err');" +
+            "rows[i].querySelector('.ticon').textContent='\\u2717';" +
+            "rows[i].title='Interrupted';rows[i].nextSibling.textContent+='\\n\\nInterrupted';}}" +
+            "updateToolActivity();toolActivity=null;}" +
             "function toggleDetail(id){var d=document.getElementById('td-'+id);" +
             "if(d){d.classList.toggle('open');}}" +
-            "function appendToolCall(id,name,args){hideThinking();var r=document.createElement('div');" +
-            "r.className='toolcall';r.id='tc-'+id;r.setAttribute('onclick',\"toggleDetail('\"+id+\"')\");" +
-            "r.innerHTML=\"<span class='ticon'>\\u25CC</span><span class='tname'>\"+name+" +
-            "\"</span><span class='targs'>\"+args+\"</span>\";chat.appendChild(r);" +
-            "var d=document.createElement('div');d.className='tdetail';d.id='td-'+id;" +
-            "chat.appendChild(d);scroll();}" +
-            "function resolveToolCall(id,summary,isErr,detail){var r=document.getElementById('tc-'+id);" +
-            "if(r){r.classList.add(isErr?'err':'done');" +
+            "function appendToolCall(id,name,args,section){if(!toolTurnActive){return;}" +
+            "hideThinking();var group=ensureToolGroup(section||'Other');" +
+            "var r=document.createElement('div');" +
+            "var rowId=String(++toolSequence);toolRows[id]=r;" +
+            "r.className='toolcall';r.id='tc-'+rowId;r.tabIndex=0;r.setAttribute('role','button');" +
+            "r.setAttribute('aria-expanded','false');" +
+            "r.onclick=function(){toggleDetail(rowId);r.setAttribute('aria-expanded'," +
+            "document.getElementById('td-'+rowId).classList.contains('open')?'true':'false');};" +
+            "r.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();r.onclick();}};" +
+            "r.innerHTML=\"<span class='tbranch'></span><span class='tname'></span> \"+ " +
+            "\"<span class='ticon'>\\u25CC</span>\";r.querySelector('.tname').textContent=name;" +
+            "r.title=args;group.appendChild(r);" +
+            "var d=document.createElement('div');d.className='tdetail';d.id='td-'+rowId;" +
+            "d.textContent=args;group.appendChild(d);updateToolActivity();scroll();}" +
+            "function resolveToolCall(id,summary,isErr,detail){if(!toolActivity){return;}" +
+            "var r=toolRows[id];" +
+            "if(r){r.classList.remove('err','done');r.classList.add(isErr?'err':'done');" +
             "r.querySelector('.ticon').innerHTML=isErr?'\\u2717':'\\u2713';" +
-            "r.querySelector('.targs').innerHTML=summary;}" +
-            "var d=document.getElementById('td-'+id);if(d){d.textContent=detail;}scroll();}" +
+            "r.title=summary;" +
+            "var d=r.nextSibling;if(d){d.textContent+='\\n\\n'+detail;}}" +
+            "updateToolActivity();scroll();}" +
             "</script></body></html>"
         );
     }

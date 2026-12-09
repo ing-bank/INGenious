@@ -29,6 +29,7 @@ import com.ing.engine.aicli.ui.Panels;
 import com.ing.engine.aicli.ui.ResultRenderer;
 import com.ing.engine.aicli.ui.Spinner;
 import com.ing.engine.aicli.ui.Theme;
+import com.ing.engine.aicli.ui.ToolActivityView;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -79,6 +80,7 @@ public final class Repl {
     private String journalRoot;
     LineReader reader;
     private Terminal terminal;
+    ToolActivityView lastToolActivity;
 
     public Repl(String projectOverride, boolean noBanner) {
         this(projectOverride, noBanner, null);
@@ -265,13 +267,15 @@ public final class Repl {
 
         final Spinner spinner = new Spinner(theme);
         final List<ToolActivity> activities = new ArrayList<>();
+        final ToolActivityView activity = new ToolActivityView(theme, terminal);
+        lastToolActivity = activity;
         final boolean[] spinning = { false };
         final Object lock = new Object();
 
         spinner.start("Thinking…");
         spinning[0] = true;
 
-        // Live tool feedback during the "Thinking" phase; each call renders as it happens.
+        // Stop the thinking spinner before the activity view owns terminal output.
         p.setActivity(
             new com.ing.engine.aicli.ai.CopilotActivity() {
 
@@ -282,17 +286,8 @@ public final class Repl {
                             spinner.stop();
                             spinning[0] = false;
                         }
-                        System.out.println(
-                            "  " +
-                            theme.brightPurple(Theme.DOT) +
-                            " " +
-                            theme.bold(toolName) +
-                            (
-                                argsSummary == null || argsSummary.isEmpty()
-                                    ? ""
-                                    : theme.dim("  " + argsSummary)
-                            )
-                        );
+                        activity.start(toolCallId, toolName, argsSummary);
+                        activity.resume();
                     }
                 }
 
@@ -305,15 +300,7 @@ public final class Repl {
                 ) {
                     synchronized (lock) {
                         activities.add(new ToolActivity(toolName, success, resultSummary));
-                        String mark = success ? theme.green(Theme.CHECK) : theme.red(Theme.CROSS);
-                        System.out.println(
-                            "    " +
-                            mark +
-                            " " +
-                            theme.dim(
-                                com.ing.engine.aicli.ai.ToolReportUtil.truncate(resultSummary, 68)
-                            )
-                        );
+                        activity.complete(toolCallId, toolName, success, resultSummary);
                     }
                 }
             }
@@ -327,19 +314,18 @@ public final class Repl {
                 if (spinning[0]) {
                     spinner.stop();
                 }
+                activity.close();
             }
-            p.setActivity(null);
             System.out.println(theme.fail(e.getMessage()));
             return;
-        }
-        synchronized (lock) {
-            if (spinning[0]) {
+        } finally {
+            synchronized (lock) {
                 spinner.stop();
                 spinning[0] = false;
+                p.setActivity(null);
+                activity.close();
             }
         }
-        p.setActivity(null);
-
         if (answer != null && !answer.isBlank()) {
             convo.addAssistant(answer);
         }
@@ -480,11 +466,16 @@ public final class Repl {
 
         Spinner spinner = new Spinner(theme);
         boolean[] spinning = { false };
+        ToolActivityView activity = new ToolActivityView(theme, terminal);
+        lastToolActivity = activity;
+        String[] currentToolId = { "" };
+        boolean[] activityFinished = { false };
 
         AgentLoop.Ui ui = new AgentLoop.Ui() {
 
             @Override
             public AgentLoop.Approval approve(String tool, String prettyArgs) {
+                activity.pause();
                 if (spinning[0]) {
                     spinner.stop();
                     spinning[0] = false;
@@ -508,10 +499,18 @@ public final class Repl {
 
             @Override
             public void onAssistantText(String text) {
+                activity.pause();
                 if (spinning[0]) {
                     spinner.stop();
                     spinning[0] = false;
                 }
+                markdown.print(text);
+            }
+
+            @Override
+            public void onFinalText(String text) {
+                activity.close();
+                activityFinished[0] = true;
                 markdown.print(text);
             }
 
@@ -521,20 +520,26 @@ public final class Repl {
                     spinner.stop();
                     spinning[0] = false;
                 }
-                if (error) {
-                    System.out.println(theme.fail(Theme.CROSS + " " + tool + " — " + summary));
-                } else {
-                    System.out.println(
-                        theme.green(Theme.CHECK) + " " + tool + theme.dim(" — " + summary)
-                    );
-                }
+                activity.complete(currentToolId[0], tool, !error, summary);
+                activity.resume();
+            }
+
+            @Override
+            public void onToolStart(String id, String tool, String args) {
+                currentToolId[0] = id;
+                activity.start(id, tool, args);
+                activity.resume();
             }
 
             @Override
             public void thinking(boolean on) {
                 if (on) {
-                    spinner.start("Thinking…");
-                    spinning[0] = true;
+                    if (activity.hasCalls()) {
+                        activity.resume();
+                    } else {
+                        spinner.start("Thinking…");
+                        spinning[0] = true;
+                    }
                 } else if (spinning[0]) {
                     spinner.stop();
                     spinning[0] = false;
@@ -543,6 +548,7 @@ public final class Repl {
 
             @Override
             public String checkpoint(String tool, boolean success, String resultJson) {
+                activity.pause();
                 if (spinning[0]) {
                     spinner.stop();
                     spinning[0] = false;
@@ -586,8 +592,14 @@ public final class Repl {
                 );
         } catch (AiProvider.AiException e) {
             if (spinning[0]) spinner.stop();
+            activity.close();
             System.out.println(theme.fail("AI error: " + e.getMessage()));
             return;
+        } finally {
+            spinner.stop();
+            if (!activityFinished[0]) {
+                activity.close();
+            }
         }
 
         if (outcome.text != null && !outcome.text.isBlank()) {
