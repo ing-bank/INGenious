@@ -2,6 +2,22 @@
 
 > Scope: recent codebase changes discussed in the Playwright BrowserContext, WebView context switching, column selection, ADB/mobile actions, IDE input focus, IntelliSense, LambdaTest reusable component markers, and AI agent retry-limit chats.
 
+## 13. Playwright Java upgraded to 1.64.0 (bundled Node.js vulnerability fix)
+
+Vulnerability scans flagged the `node.exe` that `Playwright.create()` extracts into a `playwright-java-<random>` temp folder ("Node.js 22.x < 22.23.4 / 24.x < 24.22.1 / 26.x < 26.12.1 Multiple Vulnerabilities"). That Node.js binary comes from the Playwright Java driver bundle, not from INGenious: Playwright 1.58.0 bundled Node.js 24.13.0.
+
+### What changed
+
+- `playwright.version` bumped from `1.58.0` to `1.64.0` in the root `pom.xml` and `Resources/Engine/pom.xml`. Playwright 1.64.0 bundles Node.js 24.22.1, which contains the fix, and stays on the Node 24 line (1.65.x moves to Node 26).
+- No source changes were needed; `mvn clean install` and the existing tests pass. `playwright.axe.version` (4.11.1) stays unchanged.
+- The plugin-creation skill reference to the Playwright version was updated.
+
+### Files
+
+- [pom.xml](pom.xml)
+- [Resources/Engine/pom.xml](Resources/Engine/pom.xml)
+- [Resources/ai/skills/ingenious-plugin-creation/SKILL.md](Resources/ai/skills/ingenious-plugin-creation/SKILL.md)
+
 ## 12. Project.save() no longer leaks an app-root Shared Test Data folder
 
 `Project.save()` unconditionally called `sharedTestData.save()` for every project, even ones that never reference Shared Test Data. Since `Project.getSharedTestDataPath()` resolves `Shared/SharedTestData` relative to the JVM's `user.dir` (not anything project-local), any real `Project` + `.save()` call whose `user.dir` wasn't isolated to a sandbox wrote a stray `Shared/SharedTestData/` (with an empty `environment.properties` and `GlobalData.csv`) into whatever directory the process happened to be running from — observed as `Engine/Shared/SharedTestData` after a Maven test run, since Surefire's default working directory is the module basedir.
