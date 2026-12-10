@@ -251,6 +251,39 @@ public class MethodInfoManager {
     }
 
     /**
+     * Checks whether an action is registered for the given {@link ObjectType}(s).
+     *
+     * <p>
+     * Equivalent to {@code getMethodListFor(type, others).contains(action)} but resolved with a
+     * single map lookup instead of building and sorting the full method list, so it is safe to
+     * call per test step from UI render/validation paths.
+     * </p>
+     *
+     * @param action the action (method) name
+     * @param type   the primary {@link ObjectType}
+     * @param others additional {@link ObjectType}s to accept (optional)
+     * @return {@code true} if the action exists and belongs to one of the given object types
+     */
+    public static boolean isActionAvailableFor(String action, String type, String... others) {
+        MethodInfo info = methodInfoMap.get(action);
+        if (info == null) {
+            return false;
+        }
+        String object = info.getAction().object();
+        if (object.equals(type)) {
+            return true;
+        }
+        if (others != null) {
+            for (String other : others) {
+                if (object.equals(other)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Returns the description for the given action method, if available.
      *
      * @param action the method name
