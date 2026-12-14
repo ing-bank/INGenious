@@ -73,11 +73,6 @@ public final class AgentLoop {
 
         void onAssistantText(String text);
 
-        /** Reports the final answer separately from intermediate assistant text. */
-        default void onFinalText(String text) {
-            onAssistantText(text);
-        }
-
         void onToolResult(String tool, boolean error, String summary);
 
         /** Reports each invocation before execution, including unknown or declined tools. */
@@ -229,7 +224,7 @@ public final class AgentLoop {
             if (!reply.hasToolCalls()) {
                 finalText = reply.content;
                 if (finalText != null && !finalText.isBlank()) {
-                    ui.onFinalText(finalText);
+                    ui.onAssistantText(finalText);
                 }
                 messages.add(AgentMessage.assistant(finalText));
                 hitLimit = false;
@@ -258,7 +253,7 @@ public final class AgentLoop {
                     if (consecutiveFailures >= maxFailedAttempts) {
                         failureLimitReached = true;
                         finalText = retryLimitMessage(maxFailedAttempts);
-                        ui.onFinalText(finalText);
+                        ui.onAssistantText(finalText);
                         messages.add(AgentMessage.assistant(finalText));
                         hitLimit = false;
                         break iterations;
@@ -314,7 +309,7 @@ public final class AgentLoop {
                 if (consecutiveFailures >= maxFailedAttempts) {
                     failureLimitReached = true;
                     finalText = retryLimitMessage(maxFailedAttempts);
-                    ui.onFinalText(finalText);
+                    ui.onAssistantText(finalText);
                     messages.add(AgentMessage.assistant(finalText));
                     hitLimit = false;
                     break iterations;

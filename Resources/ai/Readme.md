@@ -28,9 +28,11 @@ server:
 
 ## Inspecting AI tool activity
 
-INGenie and the `ingenious ai` CLI group each AI turn's tool calls under
-**Tool Activity**, collapsed by default. The header shows the tool count and
-running, completed, or failed status. The final AI answer remains separate.
+### INGenie
+
+INGenie groups each AI turn's tool calls under **Tool Activity**, collapsed by
+default. The header shows the tool count and running, completed, or failed
+status. The final AI answer remains separate.
 
 Inside it, tool calls are grouped into collapsible workflow sections: Project,
 Browser Discovery, Object Repository, Actions, Test Design, Test Data,
@@ -49,18 +51,23 @@ Tool Activity (5 tools) ✓
   > Actions (1 tool) ✓
 ```
 
-* **INGenie:** click the Tool Activity header or a section header (or focus it and
-  press Enter/Space) to expand or collapse it. Select a tool row to inspect its
-  execution details.
-* **CLI:** while tools execute, a compact live summary shows the tool count and
-  status. After the response, **`/expand-tool-activity`** cycles the latest turn:
-  collapsed → sections → all tools.
-  **`/expand-tool-activity <section>`** (e.g. `/expand-tool-activity browser`,
-  `/expand-tool-activity test data`) expands or collapses one section, and
-  **`/expand-tool-activity details`** shows arguments and results.
-  **`/tools [category]`** lists the available tool catalog;
-  `/tools run <tool> [json]` invokes a tool directly.
+Click the Tool Activity header or a section header (or focus it and press
+Enter/Space) to expand or collapse it. Select a tool row to inspect its
+execution details.
 
-Approval and attended-checkpoint prompts stay outside the collapsed section.
-Terminals without cursor support show plain progress and a final compact summary;
-the latest tool details remain available through `/expand-tool-activity`.
+### CLI
+
+The `ingenious ai` CLI shows tool calls the way GitHub Copilot CLI shows MCP
+calls. A spinner shows the running tool; each finished call prints one block
+with its status (`●` succeeded, `✗` failed), the MCP server, its arguments,
+and a one-line result:
+
+```text
+● project_info (MCP: ingenious) · project: "Demo"
+  └ Project Demo: 12 test cases
+✗ testcase_create (MCP: ingenious) · scenario: "Login", testcase: "Checkout"
+  └ Scenario not found
+```
+
+`/tools [category]` lists the available tool catalog, and
+`/tools run <tool> [json]` invokes a tool directly.
