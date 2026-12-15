@@ -75,6 +75,9 @@ public final class AgentLoop {
 
         void onToolResult(String tool, boolean error, String summary);
 
+        /** Reports each invocation before execution, including unknown or declined tools. */
+        default void onToolStart(String id, String tool, String args) {}
+
         void thinking(boolean on);
 
         /**
@@ -235,6 +238,7 @@ public final class AgentLoop {
             }
 
             for (AgentToolCall call : reply.toolCalls) {
+                ui.onToolStart(call.id, call.name, call.argumentsJson);
                 Tool tool = registry.get(call.name);
                 if (tool == null) {
                     String err = errorJson("Unknown tool: " + call.name);

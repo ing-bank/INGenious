@@ -618,6 +618,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
     }
 
     public void cancelGeneration() {
+        ui.getChatWebView().endToolActivity();
         AgentOrchestrator agent = activeAgent;
         if (agent != null) {
             agent.cancel();
@@ -661,10 +662,9 @@ public class AICopilot implements SlideShow.SlideChangeListener {
      */
     private void startCopilotSdkTurn(String text) {
         ui.setGenerating(true);
+        ui.getChatWebView().beginToolActivity();
         final com.ing.engine.aicli.ai.CopilotSdkProvider provider = ensureCopilotSdkProvider();
-        final java.util.List<Object[]> activities = java.util.Collections.synchronizedList(
-            new ArrayList<>()
-        );
+        final java.util.concurrent.atomic.AtomicBoolean toolsCompleted = new java.util.concurrent.atomic.AtomicBoolean();
         provider.setActivity(
             new com.ing.engine.aicli.ai.CopilotActivity() {
 
@@ -682,7 +682,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
                     boolean success,
                     String resultSummary
                 ) {
-                    activities.add(new Object[] { toolName, success, resultSummary });
+                    toolsCompleted.set(true);
                     ui
                         .getChatWebView()
                         .resolveToolCall(
@@ -703,14 +703,14 @@ public class AICopilot implements SlideShow.SlideChangeListener {
                         List.of(com.ing.engine.aicli.ai.ChatMessage.user(prompt))
                     );
                     provider.setActivity(null);
+                    ui.getChatWebView().endToolActivity();
                     ChatMessage assistantMessage = null;
                     if (answer != null && !answer.isBlank()) {
                         assistantMessage = ChatMessage.assistant(answer);
                         session.addMessage(assistantMessage);
                         ui.getChatWebView().addMessage(assistantMessage);
                     }
-                    if (!activities.isEmpty()) {
-                        ui.getChatWebView().appendActivityReport(activityReport(activities));
+                    if (toolsCompleted.get()) {
                         triggerLiveReloadNow();
                     }
                     com.ing.engine.aicli.ai.TurnStats stats = provider.lastTurnStats();
@@ -733,6 +733,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
                     persistCurrentConversation();
                 } catch (com.ing.engine.aicli.ai.AiProvider.AiException ex) {
                     provider.setActivity(null);
+                    ui.getChatWebView().endToolActivity();
                     ui.setGenerating(false);
                     activeTurn = null;
                     showError(copilotSdkHint(ex));
@@ -742,23 +743,6 @@ public class AICopilot implements SlideShow.SlideChangeListener {
         );
         activeTurn = turn;
         turn.start();
-    }
-
-    /** Summarizes the turn's raw tool calls into a user-facing activity report. */
-    private com.ing.engine.aicli.ai.ActivityReport.Result activityReport(
-        List<Object[]> activities
-    ) {
-        List<com.ing.engine.aicli.ai.ActivityReport.Call> calls = new ArrayList<>();
-        for (Object[] a : activities) {
-            calls.add(
-                new com.ing.engine.aicli.ai.ActivityReport.Call(
-                    (String) a[0],
-                    (Boolean) a[1],
-                    (String) a[2]
-                )
-            );
-        }
-        return com.ing.engine.aicli.ai.ActivityReport.summarize(calls);
     }
 
     // ── Agent turn (tool-calling) ─────────────────────────────────────────
@@ -775,6 +759,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
         }
         ui.setGenerating(true);
         usageTracker.beginTask();
+        ui.getChatWebView().beginToolActivity();
         final boolean[] mutated = { false };
         final AtomicReference<String> currentId = new AtomicReference<>("tc0");
         final AgentOrchestrator orchestrator = new AgentOrchestrator(
@@ -831,6 +816,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
 
                         @Override
                         public void onComplete() {
+                            ui.getChatWebView().endToolActivity();
                             ui.setGenerating(false);
                             ui.setFooter(usageTracker.statusText());
                             attachUsage(lastAssistantMessage(), usageTracker.taskSummary());
@@ -844,6 +830,7 @@ public class AICopilot implements SlideShow.SlideChangeListener {
 
                         @Override
                         public void onError(Throwable error) {
+                            ui.getChatWebView().endToolActivity();
                             ui.setGenerating(false);
                             activeAgent = null;
                             failPendingApprovals();

@@ -29,6 +29,7 @@ import com.ing.engine.aicli.ui.Panels;
 import com.ing.engine.aicli.ui.ResultRenderer;
 import com.ing.engine.aicli.ui.Spinner;
 import com.ing.engine.aicli.ui.Theme;
+import com.ing.engine.aicli.ui.ToolCallPrinter;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -267,32 +268,24 @@ public final class Repl {
         final List<ToolActivity> activities = new ArrayList<>();
         final boolean[] spinning = { false };
         final Object lock = new Object();
+        final ToolCallPrinter toolCalls = new ToolCallPrinter(theme);
 
         spinner.start("Thinking…");
         spinning[0] = true;
 
-        // Live tool feedback during the "Thinking" phase; each call renders as it happens.
+        // Copilot CLI-style tool feedback: a spinner while running, one block per finished call.
         p.setActivity(
             new com.ing.engine.aicli.ai.CopilotActivity() {
 
                 @Override
                 public void onToolStart(String toolCallId, String toolName, String argsSummary) {
                     synchronized (lock) {
-                        if (spinning[0]) {
-                            spinner.stop();
-                            spinning[0] = false;
-                        }
-                        System.out.println(
-                            "  " +
-                            theme.brightPurple(Theme.DOT) +
-                            " " +
-                            theme.bold(toolName) +
-                            (
-                                argsSummary == null || argsSummary.isEmpty()
-                                    ? ""
-                                    : theme.dim("  " + argsSummary)
-                            )
+                        toolCalls.start(toolCallId, argsSummary);
+                        spinner.stop();
+                        spinner.start(
+                            "Running " + ToolCallPrinter.displayName(toolName) + "\u2026"
                         );
+                        spinning[0] = true;
                     }
                 }
 
@@ -305,15 +298,14 @@ public final class Repl {
                 ) {
                     synchronized (lock) {
                         activities.add(new ToolActivity(toolName, success, resultSummary));
-                        String mark = success ? theme.green(Theme.CHECK) : theme.red(Theme.CROSS);
-                        System.out.println(
-                            "    " +
-                            mark +
-                            " " +
-                            theme.dim(
-                                com.ing.engine.aicli.ai.ToolReportUtil.truncate(resultSummary, 68)
-                            )
-                        );
+                        spinner.stop();
+                        toolCalls.complete(toolCallId, toolName, success, resultSummary);
+                        if (theme.ansiEnabled()) {
+                            spinner.start(
+                                toolCalls.hasRunning() ? "Running tools\u2026" : "Thinking\u2026"
+                            );
+                            spinning[0] = true;
+                        }
                     }
                 }
             }
@@ -480,6 +472,8 @@ public final class Repl {
 
         Spinner spinner = new Spinner(theme);
         boolean[] spinning = { false };
+        ToolCallPrinter toolCalls = new ToolCallPrinter(theme);
+        String[] currentToolId = { "" };
 
         AgentLoop.Ui ui = new AgentLoop.Ui() {
 
@@ -521,13 +515,16 @@ public final class Repl {
                     spinner.stop();
                     spinning[0] = false;
                 }
-                if (error) {
-                    System.out.println(theme.fail(Theme.CROSS + " " + tool + " — " + summary));
-                } else {
-                    System.out.println(
-                        theme.green(Theme.CHECK) + " " + tool + theme.dim(" — " + summary)
-                    );
-                }
+                toolCalls.complete(currentToolId[0], tool, !error, summary);
+            }
+
+            @Override
+            public void onToolStart(String id, String tool, String args) {
+                currentToolId[0] = id;
+                toolCalls.start(id, args);
+                spinner.stop();
+                spinner.start("Running " + ToolCallPrinter.displayName(tool) + "\u2026");
+                spinning[0] = true;
             }
 
             @Override
