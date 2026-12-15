@@ -47,7 +47,7 @@
         <kafka-clients.version>4.4.0</kafka-clients.version>
         <avro.version>1.12.0</avro.version>
         <kafka-avro-serializer.version>7.8.0</kafka-avro-serializer.version>
-        <zstd-jni.version>1.5.7-18</zstd-jni.version>
+        <zstd-jni.version>1.6.0-1</zstd-jni.version>
         <lz4-java.version>1.14.1</lz4-java.version>
         <snappy-java.version>1.1.10.11</snappy-java.version>
         <ibmmq.version>9.4.5.0</ibmmq.version>
