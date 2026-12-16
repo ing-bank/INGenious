@@ -41,6 +41,7 @@ public class AppToolBar extends JToolBar {
         add(createButton("Open Project"));
         addSeparator();
         add(createButton("Save Project"));
+        add(createButton("Save Project As"));
         addSeparator();
         add(createLabel("Auto Save  "));
         add(createToggleButton("Auto Save"));

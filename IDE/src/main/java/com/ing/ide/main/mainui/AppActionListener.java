@@ -95,6 +95,9 @@ public class AppActionListener implements ActionListener {
             case "Save Project":
                 sMainFrame.save();
                 break;
+            case "Save Project As":
+                saveProjectAs();
+                break;
             case "Restart":
                 sMainFrame.restart();
                 break;
@@ -508,6 +511,14 @@ public class AppActionListener implements ActionListener {
         if (nProject.isCreated()) {
             sMainFrame.afterProjectChange();
         }
+    }
+
+    private void saveProjectAs() {
+        if (sMainFrame.getProject() == null) {
+            Notification.show("Please open a project first.");
+            return;
+        }
+        nProject.saveAs();
     }
 
     private void openProject() {
