@@ -78,7 +78,7 @@
         <java.version>17</java.version>
         <maven.compiler.source>${java.version}</maven.compiler.source>
         <maven.compiler.target>${java.version}</maven.compiler.target>
-        <githubcopilotCLI.release>1.0.11</githubcopilotCLI.release>
+        <githubcopilotCLI.release>2.0.0</githubcopilotCLI.release>
 
         <bouncycastle.version>1.86</bouncycastle.version>
     </properties>

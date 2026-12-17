@@ -1,25 +1,34 @@
 package com.ing.engine.aicli.ai;
 
-import com.github.copilot.CopilotClient;
-import com.github.copilot.CopilotSession;
-import com.github.copilot.SystemMessageMode;
-import com.github.copilot.generated.AssistantMessageEvent;
-import com.github.copilot.generated.AssistantUsageEvent;
-import com.github.copilot.generated.SessionUsageInfoEvent;
-import com.github.copilot.generated.ToolExecutionCompleteEvent;
-import com.github.copilot.generated.ToolExecutionStartEvent;
-import com.github.copilot.rpc.CopilotClientOptions;
-import com.github.copilot.rpc.McpServerConfig;
-import com.github.copilot.rpc.McpStdioServerConfig;
-import com.github.copilot.rpc.MessageOptions;
-import com.github.copilot.rpc.ModelInfo;
-import com.github.copilot.rpc.PermissionHandler;
-import com.github.copilot.rpc.SessionConfig;
-import com.github.copilot.rpc.SystemMessageConfig;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ing.engine.mcp.MCPToolFacade;
+import com.microsoft.copilot.CopilotClient;
+import com.microsoft.copilot.CopilotSession;
+import com.microsoft.copilot.SystemMessageMode;
+import com.microsoft.copilot.generated.AssistantMessageEvent;
+import com.microsoft.copilot.generated.AssistantUsageEvent;
+import com.microsoft.copilot.generated.SessionUsageInfoEvent;
+import com.microsoft.copilot.generated.ToolExecutionCompleteEvent;
+import com.microsoft.copilot.generated.ToolExecutionStartEvent;
+import com.microsoft.copilot.generated.rpc.Model;
+import com.microsoft.copilot.rpc.CopilotClientMode;
+import com.microsoft.copilot.rpc.CopilotClientOptions;
+import com.microsoft.copilot.rpc.CreateSessionOptions;
+import com.microsoft.copilot.rpc.MessageOptions;
+import com.microsoft.copilot.rpc.PermissionHandler;
+import com.microsoft.copilot.rpc.RuntimeConnection;
+import com.microsoft.copilot.rpc.SessionPermissionOptions;
+import com.microsoft.copilot.rpc.SessionToolOptions;
+import com.microsoft.copilot.rpc.SystemMessageConfig;
+import com.microsoft.copilot.rpc.ToolDefer;
+import com.microsoft.copilot.rpc.ToolDefinition;
+import com.microsoft.copilot.rpc.ToolResultObject;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -31,19 +40,26 @@ import java.util.function.Supplier;
 
 /**
  * GitHub Copilot provider that drives the official Copilot CLI through the
- * {@code copilot-sdk-java} SDK, instead of talking to any HTTP endpoint.
+ * Microsoft Copilot SDK 2.x ({@code com.microsoft:copilot-sdk}), instead of
+ * talking to any HTTP endpoint.
  *
  * <p><strong>Option B ("delegate agency"):</strong> the Copilot CLI runs its own
- * agentic loop and is given the existing INGenious MCP server
- * ({@code Control server mcp}) as a stdio MCP server, so the model can call all
- * of INGenious's {@code ingenious_*} tools directly. This provider is therefore
- * {@linkplain #isSelfAgentic() self-agentic}: the REPL hands it the user's prompt
- * and prints the final answer, rather than running INGenious's own ReAct loop.
+ * agentic loop. All of INGenious's {@code ingenious_*} tools are registered
+ * <em>directly</em> on the Copilot session as SDK tool definitions, backed
+ * in-process by {@link MCPToolFacade}. No MCP server is involved, so the tools
+ * stay available even where organisational policy blocks third-party MCP
+ * servers. This provider is therefore {@linkplain #isSelfAgentic() self-agentic}:
+ * the REPL hands it the user's prompt and prints the final answer, rather than
+ * running INGenious's own ReAct loop.
  *
- * <p>Prerequisite: the {@code copilot} CLI must be installed, on {@code PATH},
- * and authenticated ({@code copilot auth login}). This is a proof of concept.
+ * <p>Prerequisite: the {@code copilot} CLI must be installed, on {@code PATH}
+ * (or referenced by {@code COPILOT_CLI_PATH}), and authenticated
+ * ({@code copilot auth login}).
  */
 public final class CopilotSdkProvider implements AiProvider {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
     private final String requestedModel;
     private final Supplier<String> projectDir;
     private final Usage usage = new Usage();
@@ -51,6 +67,7 @@ public final class CopilotSdkProvider implements AiProvider {
 
     private CopilotClient client;
     private CopilotSession session;
+    private MCPToolFacade toolFacade;
     private boolean firstTurn = true;
     private volatile int lastContextTokens;
     private volatile CopilotActivity activity;
@@ -246,17 +263,9 @@ public final class CopilotSdkProvider implements AiProvider {
     public static List<String> listAvailableModels() throws AiException {
         CopilotClient c = null;
         try {
-            c = new CopilotClient(new CopilotClientOptions().setCwd(runtimeRoot()));
+            c = new CopilotClient(clientOptions());
             c.start().get();
-            List<ModelInfo> infos = c.listModels().get();
-            List<String> ids = new ArrayList<>();
-            if (infos != null) {
-                for (ModelInfo info : infos) {
-                    if (info != null && info.getId() != null && !info.getId().isBlank()) {
-                        ids.add(info.getId());
-                    }
-                }
-            }
+            List<String> ids = availableModelIds(c);
             Collections.sort(ids);
             return ids;
         } catch (InterruptedException e) {
@@ -275,25 +284,46 @@ public final class CopilotSdkProvider implements AiProvider {
         }
     }
 
-    /** Lazily starts the CLI client and opens a session wired to the INGenious MCP server. */
+    /**
+     * Client options shared by model listing and sessions. The installed Copilot
+     * CLI is spawned as a stdio child process (SDK 2.x otherwise expects a bundled
+     * native runtime from a platform classifier JAR) from the INGenious runtime
+     * root, so relative plugins/ Configuration/ Projects/ paths resolve.
+     */
+    private static CopilotClientOptions clientOptions() {
+        return new CopilotClientOptions()
+            .setMode(CopilotClientMode.CODING_AGENT)
+            .setRuntime(
+                RuntimeConnection
+                    .forSpawnedStdio(copilotCliPath())
+                    .setWorkingDirectory(runtimeRoot())
+            );
+    }
+
+    /** {@code COPILOT_CLI_PATH} if set, otherwise {@code copilot} resolved from {@code PATH}. */
+    private static String copilotCliPath() {
+        String path = System.getenv("COPILOT_CLI_PATH");
+        return path != null && !path.isBlank() ? path.trim() : "copilot";
+    }
+
+    /** Lazily starts the CLI client and opens a session with the INGenious tools registered. */
     private synchronized void ensureSession() throws AiException {
         if (session != null) {
             return;
         }
         try {
-            // Run the Copilot CLI (and the MCP subprocess it spawns) from the
-            // INGenious runtime root so relative plugins/ Configuration/ Projects/
-            // resolve; the CLI otherwise starts with no cwd.
-            client = new CopilotClient(new CopilotClientOptions().setCwd(runtimeRoot()));
+            client = new CopilotClient(clientOptions());
             client.start().get();
-            SessionConfig config = new SessionConfig()
-                .setOnPermissionRequest(PermissionHandler.APPROVE_ALL)
+            CreateSessionOptions config = new CreateSessionOptions()
+                .setPermissions(
+                    new SessionPermissionOptions().setOnRequest(PermissionHandler.APPROVE_ALL)
+                )
                 .setSystemMessage(
                     new SystemMessageConfig()
                         .setMode(SystemMessageMode.APPEND)
                         .setContent(buildSystemPrompt())
                 )
-                .setMcpServers(ingeniousMcpServer());
+                .setTools(new SessionToolOptions().setDefinitions(ingeniousTools()));
             String sessionModel = selectSessionModel(requestedModel, availableModelIds(client));
             if (sessionModel != null) {
                 config.setModel(sessionModel);
@@ -395,12 +425,12 @@ public final class CopilotSdkProvider implements AiProvider {
     }
 
     private static List<String> availableModelIds(CopilotClient client) throws Exception {
-        List<ModelInfo> infos = client.listModels().get();
+        List<Model> models = client.listModels().get();
         List<String> ids = new ArrayList<>();
-        if (infos != null) {
-            for (ModelInfo info : infos) {
-                if (info != null && info.getId() != null && !info.getId().isBlank()) {
-                    ids.add(info.getId());
+        if (models != null) {
+            for (Model model : models) {
+                if (model != null && model.id() != null && !model.id().isBlank()) {
+                    ids.add(model.id());
                 }
             }
         }
@@ -417,86 +447,74 @@ public final class CopilotSdkProvider implements AiProvider {
         return available.contains(requested) ? requested : null;
     }
 
-    /** Launches this same JVM's engine as an INGenious stdio MCP server for the CLI. */
-    private Map<String, McpServerConfig> ingeniousMcpServer() {
-        String javaBin =
-            System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
-        String root = runtimeRoot();
-        List<String> args = new ArrayList<>();
-        // Force the engine's relative plugins/ Configuration/ Projects/ lookups to
-        // resolve against the runtime root even if the CLI spawns us elsewhere.
-        args.add("-Duser.dir=" + root);
-        args.add("-cp");
-        args.add(expandedClasspath());
-        args.add("com.ing.engine.core.Control");
-        args.add("server");
-        args.add("mcp");
+    /**
+     * Registers every INGenious tool directly on the Copilot session. Each tool is
+     * served in-process by {@link MCPToolFacade} (the same implementation the
+     * stdio MCP server uses), avoiding any dependency on MCP server policy.
+     */
+    private List<ToolDefinition> ingeniousTools() {
         String dir = projectDir.get();
-        if (dir != null && !dir.isBlank()) {
-            args.add("-p");
-            args.add(new File(dir).getAbsolutePath());
+        String defaultProject = dir != null && !dir.isBlank()
+            ? new File(dir).getAbsolutePath()
+            : null;
+        toolFacade = new MCPToolFacade(MAPPER, defaultProject);
+        List<ToolDefinition> defs = new ArrayList<>();
+        for (JsonNode descriptor : toolFacade.listTools()) {
+            String name = descriptor.path("name").asText("");
+            if (name.isBlank()) {
+                continue;
+            }
+            JsonNode schema = descriptor.path("inputSchema");
+            Map<String, Object> parameters = schema.isObject()
+                ? MAPPER.convertValue(schema, MAP_TYPE)
+                : new LinkedHashMap<>(Map.of("type", "object"));
+            defs.add(
+                ToolDefinition
+                    .create(
+                        name,
+                        descriptor.path("description").asText(""),
+                        parameters,
+                        invocation ->
+                            CompletableFuture.supplyAsync(
+                                () -> invokeTool(name, invocation.getArguments()),
+                                TOOL_EXECUTOR
+                            )
+                    )
+                    .defer(ToolDefer.NEVER)
+            );
         }
-        Map<String, String> env = new HashMap<>(System.getenv());
-        // Capture the child's startup stderr so MCP launch failures are diagnosable.
-        env.put("INGENIOUS_MCP_STDERR", root + File.separator + ".ingenious-mcp-stderr.log");
-        McpStdioServerConfig ingenious = new McpStdioServerConfig()
-            .setCommand(javaBin)
-            .setArgs(args)
-            // The Copilot CLI skips any MCP server that doesn't allowlist tools;
-            // "*" exposes all INGenious tools to the model.
-            .setTools(List.of("*"))
-            .setEnv(env)
-            // The INGenious engine resolves Configuration/, plugins/, and Projects/
-            // relative to its working directory, so pin it to the runtime root the
-            // AI CLI was launched from — NOT the Copilot session working directory.
-            .setWorkingDirectory(root);
-        Map<String, McpServerConfig> servers = new HashMap<>();
-        servers.put("ingenious", ingenious);
-        return servers;
+        return defs;
+    }
+
+    // Tool calls can be long (e.g. a live test run), so they run off the SDK's
+    // RPC threads on daemon threads that never block JVM shutdown.
+    private static final java.util.concurrent.ExecutorService TOOL_EXECUTOR = java.util.concurrent.Executors.newCachedThreadPool(
+        r -> {
+            Thread t = new Thread(r, "ingenious-copilot-tool");
+            t.setDaemon(true);
+            return t;
+        }
+    );
+
+    private Object invokeTool(String name, Map<String, Object> arguments) {
+        try {
+            JsonNode args = MAPPER.valueToTree(arguments == null ? Map.of() : arguments);
+            JsonNode result = toolFacade.callTool(name, args);
+            String text = MAPPER.writeValueAsString(result);
+            // MCPToolFacade reports failures as a small {error, code?, data?} object.
+            if (result != null && result.has("error") && result.size() <= 3) {
+                return ToolResultObject.failure(text, result.path("error").asText("Tool failed"));
+            }
+            return ToolResultObject.success(text);
+        } catch (Exception e) {
+            String msg = rootMessage(e);
+            return ToolResultObject.failure("Tool " + name + " failed: " + msg, msg);
+        }
     }
 
     /** INGenious runtime root (the launch directory holding lib/, Configuration/, Projects/). */
     private static String runtimeRoot() {
         return System.getProperty("user.dir");
-    }
-
-    /**
-     * Resolves {@code java.class.path} to an explicit, absolute classpath with every
-     * jar listed individually. The launcher uses relative wildcard entries
-     * ({@code lib/*:lib/clib/*}); the Copilot CLI spawns the MCP command through a
-     * shell, which would glob-expand a wildcard into multiple arguments and break
-     * {@code -cp}, so wildcards are expanded here into concrete jar paths.
-     */
-    private static String expandedClasspath() {
-        String raw = System.getProperty("java.class.path", "");
-        String[] entries = raw.split(File.pathSeparator);
-        List<String> jars = new ArrayList<>();
-        for (String entry : entries) {
-            if (entry == null || entry.isBlank()) {
-                continue;
-            }
-            if (entry.endsWith("*")) {
-                String dirPath = entry.substring(0, entry.length() - 1);
-                File dir = new File(dirPath).getAbsoluteFile();
-                File[] found = dir.listFiles(
-                    (d, name) -> {
-                        String lower = name.toLowerCase();
-                        return lower.endsWith(".jar");
-                    }
-                );
-                if (found != null) {
-                    for (File jar : found) {
-                        jars.add(jar.getAbsolutePath());
-                    }
-                }
-            } else {
-                jars.add(new File(entry).getAbsolutePath());
-            }
-        }
-        if (jars.isEmpty()) {
-            return new File(raw).getAbsolutePath();
-        }
-        return String.join(File.pathSeparator, jars);
     }
 
     /**
@@ -518,10 +536,10 @@ public final class CopilotSdkProvider implements AiProvider {
     private String buildSystemPrompt() {
         return (
             "You are the INGenious test-automation assistant running inside the INGenious AI CLI. " +
-            "An MCP server named 'ingenious' is connected and exposes tools (their names contain " +
-            "'ingenious') for listing, searching, creating, editing, validating, and RUNNING " +
+            "INGenious tools (their names start with 'ingenious_') are registered in this session " +
+            "for listing, searching, creating, editing, validating, and RUNNING " +
             "INGenious test artifacts (scenarios, test cases, test sets, object repository, data). " +
-            "Always use these MCP tools to do the work inside the active INGenious project. " +
+            "Always use these tools to do the work inside the active INGenious project. " +
             "Never generate standalone code (JavaScript/Jest, pytest, etc.) or look for package.json / " +
             "pom.xml; INGenious test cases are steps created via the tools. To run a test, call the " +
             "ingenious run tool — do NOT claim you lack a runner. Only claim a tool is unavailable if " +
