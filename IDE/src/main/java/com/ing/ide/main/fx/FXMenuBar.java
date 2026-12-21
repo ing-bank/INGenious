@@ -249,6 +249,7 @@ public class FXMenuBar extends JFXPanel {
                     KeyCombination.SHORTCUT_DOWN,
                     KeyCombination.SHIFT_DOWN
                 ),
+                menuItem("Save Project As", "SaveProjectAs"),
                 new SeparatorMenuItem(),
                 recentProjectsMenu,
                 new SeparatorMenuItem(),
