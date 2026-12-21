@@ -101,12 +101,12 @@ public final class ProviderConfig {
     /**
      * Build the configured provider. {@code projectDir} supplies the active
      * project directory for providers that need it (e.g. the Copilot SDK provider,
-     * which launches the INGenious MCP server scoped to that project).
+     * which scopes the INGenious tools it registers to that project).
      */
     public AiProvider createProvider(TokenStore store, Supplier<String> projectDir) {
         if ("copilot-sdk".equalsIgnoreCase(provider)) {
-            // Drives the Copilot CLI via the SDK; the INGenious MCP server is
-            // exposed to the CLI so the model can call the ingenious_* tools.
+            // Drives the Copilot CLI via the SDK; the ingenious_* tools are
+            // registered directly on the Copilot session (no MCP server).
             return new CopilotSdkProvider(model, projectDir);
         }
         if ("openai".equalsIgnoreCase(provider)) {
